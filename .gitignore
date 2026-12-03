@@ -64,6 +64,11 @@ cookies.txt
 login_ok.json
 login_bad.json
 
+# Generated load-test output, verification patches, and archives
+load/k6/out/
+reports/*.patch
+sekant-intercept-rules.zip
+
 # References and Other Documents
 design-docs
 references/
