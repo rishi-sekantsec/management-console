@@ -164,10 +164,15 @@ services:
     container_name: sekant-frontend
     restart: on-failure:5
     mem_limit: ${FRONTEND_MEM_LIMIT:-0}
+    # Trial selection for the HTML variant that carries the tracking tags.
+    # Static HTML cannot read the runtime flag, so the entrypoint uses this.
+    environment:
+      SEKANT_ENABLE_TRIAL: ${SEKANT_ENABLE_TRIAL:-0}
     user: "100:101"
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=32m,mode=1777
+      - /usr/share/nginx/html/active:rw,noexec,nosuid,size=2m,mode=1777
     security_opt:
       - no-new-privileges:true
     cap_drop:
