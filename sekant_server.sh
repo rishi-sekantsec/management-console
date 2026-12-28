@@ -7,7 +7,7 @@ CYAN=$'\033[1;36m'
 BOLD=$'\033[1m'
 DIM=$'\033[2m'
 RESET=$'\033[0m'
-SEKANT_DASHBOARD_VERSION="1.14.18"
+SEKANT_DASHBOARD_VERSION="1.14.19"
 
 echo -e "${GREEN}"
 cat << "EOF"
@@ -1481,7 +1481,7 @@ postgres_file_with_retry() {
 
   while true; do
     set +e
-    output="$(docker exec -i "$container_name" psql -v ON_ERROR_STOP=1 -U "$pg_user" -d "$database_name" -f "$file_path" 2>&1)"
+    output="$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker exec -i "$container_name" psql -v ON_ERROR_STOP=1 -U "$pg_user" -d "$database_name" -f "$file_path" 2>&1)"
     status=$?
     set -e
     if (( status == 0 )); then
@@ -1580,7 +1580,7 @@ ensure_clickhouse_disabled_system_logs() {
   fi
 
   local config_path="/etc/clickhouse-server/config.d/disable-system-logs.xml"
-  if ! docker exec "sekant-clickhouse" test -f "$config_path" >/dev/null 2>&1; then
+  if ! MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker exec "sekant-clickhouse" test -f "$config_path" >/dev/null 2>&1; then
     echo -e "${CYAN}${BOLD}Error:${RESET} ClickHouse disable-system-logs config is missing inside the container." >&2
     echo "Expected file: ${config_path}" >&2
     return 1
@@ -1594,7 +1594,7 @@ ensure_clickhouse_disabled_system_logs() {
   )
   local pattern
   for pattern in "${config_checks[@]}"; do
-    if ! docker exec "sekant-clickhouse" sh -c "grep -q '$pattern' '$config_path'" >/dev/null 2>&1; then
+    if ! MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker exec "sekant-clickhouse" sh -c "grep -q '$pattern' '$config_path'" >/dev/null 2>&1; then
       echo -e "${CYAN}${BOLD}Error:${RESET} ClickHouse disable-system-logs config is present but incomplete." >&2
       echo "Missing pattern: ${pattern}" >&2
       return 1
@@ -3309,6 +3309,70 @@ copy_docker_volume_contents() {
     sh -ec 'find /to -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true; cp -a /from/. /to/'
 }
 
+ensure_reddit_conversion_token() {
+  local volume_name="$1"
+  local existing_token=""
+  local token=""
+  local helper_image=""
+
+  if [[ "${trial_mode_active:-0}" != "1" ]]; then
+    return 0
+  fi
+
+  if docker volume inspect "$volume_name" >/dev/null 2>&1; then
+    existing_token="$(read_volume_file "$volume_name" "reddit_conversion_token" | tr -d '\r\n')"
+    if [[ -n "$existing_token" ]]; then
+      if (( quiet == 0 )); then
+        echo -e "${CYAN}${BOLD}Reddit Conversions API:${RESET} reusing token from Docker secrets."
+      fi
+      return 0
+    fi
+  fi
+
+  if [[ ! -t 0 ]]; then
+    if (( quiet == 0 )); then
+      echo -e "${CYAN}${BOLD}Warning:${RESET} Reddit conversion token is missing and no interactive terminal is available. Trial conversion events will be skipped." >&2
+    fi
+    return 0
+  fi
+
+  echo ""
+  echo -e "${CYAN}${BOLD}Reddit Conversions API${RESET}"
+  echo "Trial mode sends Reddit conversion events from the landing and registration pages."
+  echo "Paste the Reddit Conversions API access token. It is stored in Docker secrets, not .env."
+  while true; do
+    if ! read -r -s -p "Reddit Conversions API access token: " token; then
+      printf "\n" >&2
+      echo -e "${CYAN}${BOLD}Error:${RESET} Reddit conversion token entry was cancelled." >&2
+      exit 1
+    fi
+    printf "\n" >&2
+    token="$(trim_whitespace "$token")"
+    if [[ -n "$token" ]]; then
+      break
+    fi
+    echo "Please paste the token, or press Ctrl+C to cancel." >&2
+  done
+
+  if ! docker volume inspect "$volume_name" >/dev/null 2>&1; then
+    if ! run_compose up -d init-secrets >/dev/null; then
+      echo -e "${CYAN}${BOLD}Error:${RESET} Could not create the Docker secrets volume ${volume_name}." >&2
+      exit 1
+    fi
+  fi
+
+  helper_image="$(resolve_helper_image)"
+  if ! printf "%s" "$token" | docker run -i --rm -v "${volume_name}:/vol" "$helper_image" sh -c 'umask 077; cat > /vol/reddit_conversion_token; chown 0:2000 /vol/reddit_conversion_token; chmod 660 /vol/reddit_conversion_token'; then
+    echo -e "${CYAN}${BOLD}Error:${RESET} Failed to store the Reddit conversion token in Docker secrets." >&2
+    exit 1
+  fi
+  unset token
+
+  if (( quiet == 0 )); then
+    echo "Reddit conversion token stored in Docker secrets."
+  fi
+}
+
 detect_postgres_admin_user() {
   local container_name="$1"
   local preferred_user="$2"
@@ -3708,6 +3772,19 @@ elif [[ -z "$(read_env_value "SEKANT_ENABLE_TRIAL")" ]]; then
   write_env_value "SEKANT_ENABLE_TRIAL" "0"
 fi
 
+trial_mode_active=0
+if (( enable_trial == 1 )); then
+  trial_mode_active=1
+else
+  configured_trial_value="$(trim_whitespace "$(read_env_value "SEKANT_ENABLE_TRIAL")")"
+  configured_trial_value="$(printf "%s" "$configured_trial_value" | tr '[:upper:]' '[:lower:]')"
+  case "$configured_trial_value" in
+    1|true|yes)
+      trial_mode_active=1
+      ;;
+  esac
+fi
+
 if (( dev_mode == 1 )); then
   write_env_value "SEKANT_DEV_BRANCH" "1"
 else
@@ -3968,6 +4045,10 @@ fi
 
 if ! ensure_runtime_postgres_volume; then
   exit 1
+fi
+
+if [[ "$operation" == "install" ]]; then
+  ensure_reddit_conversion_token "$secrets_volume_name"
 fi
 
 has_service_args=0
